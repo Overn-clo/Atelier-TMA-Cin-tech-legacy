@@ -3,43 +3,33 @@
 namespace App\Tests\Controller;
 
 use App\Entity\Category;
-use App\Repository\CategoryRepository;
-use Doctrine\ORM\EntityManagerInterface;
-use Doctrine\ORM\EntityRepository;
-use Symfony\Bundle\FrameworkBundle\KernelBrowser;
-use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use App\Tests\DatabaseWebTestCase;
 
-final class CategoryControllerTest extends WebTestCase
+final class CategoryControllerTest extends DatabaseWebTestCase
 {
-    private KernelBrowser $client;
-    private EntityManagerInterface $manager;
-    /** @var EntityRepository<Category> $categoryRepository */
-    private EntityRepository $categoryRepository;
     private string $path = '/category/';
 
     protected function setUp(): void
     {
-        $this->client = static::createClient();
-        $this->manager = static::getContainer()->get('doctrine')->getManager();
-        $this->categoryRepository = $this->manager->getRepository(Category::class);
+        parent::setUp();
 
-        foreach ($this->categoryRepository->findAll() as $object) {
-            $this->manager->remove($object);
-        }
+        // Toute l'administration des catégories est réservée aux ROLE_ADMIN.
+        $this->client->loginUser($this->createUser(['ROLE_ADMIN']));
+    }
 
-        $this->manager->flush();
+    private function categoryCount(): int
+    {
+        $this->em->clear();
+
+        return $this->em->getRepository(Category::class)->count([]);
     }
 
     public function testIndex(): void
     {
         $this->client->followRedirects();
-        $crawler = $this->client->request('GET', $this->path);
+        $this->client->request('GET', $this->path);
 
         self::assertResponseStatusCodeSame(200);
-        self::assertPageTitleContains('Category index');
-
-        // Use the $crawler to perform additional assertions e.g.
-        // self::assertSame('Some text on the page', $crawler->filter('.p')->first()->text());
     }
 
     public function testNew(): void
@@ -53,38 +43,38 @@ final class CategoryControllerTest extends WebTestCase
         ]);
 
         self::assertResponseRedirects('/category');
+        self::assertSame(1, $this->categoryCount());
+    }
 
-        self::assertSame(1, $this->categoryRepository->count([]));
+    public function testNewWithBlankNameIsRejected(): void
+    {
+        $this->client->request('GET', sprintf('%snew', $this->path));
 
-        $this->markTestIncomplete('This test was generated');
+        $this->client->submitForm('Save', [
+            'category[name]' => '',
+        ]);
+
+        self::assertResponseStatusCodeSame(422);
+        self::assertSelectorTextContains('body', 'obligatoire');
+        self::assertSame(0, $this->categoryCount());
     }
 
     public function testShow(): void
     {
-        $fixture = new Category();
-        $fixture->setName('My Title');
+        $category = $this->createCategory('My Title');
 
-        $this->manager->persist($fixture);
-        $this->manager->flush();
-
-        $this->client->request('GET', sprintf('%s%s', $this->path, $fixture->getId()));
+        $this->client->request('GET', sprintf('%s%s', $this->path, $category->getId()));
 
         self::assertResponseStatusCodeSame(200);
-        self::assertPageTitleContains('Category');
-
-        // Use assertions to check that the properties are properly displayed.
-        $this->markTestIncomplete('This test was generated');
+        self::assertSelectorTextContains('body', 'My Title');
     }
 
     public function testEdit(): void
     {
-        $fixture = new Category();
-        $fixture->setName('Value');
+        $category = $this->createCategory('Value');
+        $id = $category->getId();
 
-        $this->manager->persist($fixture);
-        $this->manager->flush();
-
-        $this->client->request('GET', sprintf('%s%s/edit', $this->path, $fixture->getId()));
+        $this->client->request('GET', sprintf('%s%s/edit', $this->path, $id));
 
         $this->client->submitForm('Update', [
             'category[name]' => 'Something New',
@@ -92,27 +82,30 @@ final class CategoryControllerTest extends WebTestCase
 
         self::assertResponseRedirects('/category');
 
-        $fixture = $this->categoryRepository->findAll();
-
-        self::assertSame('Something New', $fixture[0]->getName());
-
-        $this->markTestIncomplete('This test was generated');
+        $this->em->clear();
+        self::assertSame('Something New', $this->em->getRepository(Category::class)->find($id)?->getName());
     }
 
     public function testRemove(): void
     {
-        $fixture = new Category();
-        $fixture->setName('Value');
+        $category = $this->createCategory('Value');
 
-        $this->manager->persist($fixture);
-        $this->manager->flush();
-
-        $this->client->request('GET', sprintf('%s%s', $this->path, $fixture->getId()));
+        $this->client->request('GET', sprintf('%s%s', $this->path, $category->getId()));
         $this->client->submitForm('Delete');
 
         self::assertResponseRedirects('/category');
-        self::assertSame(0, $this->categoryRepository->count([]));
+        self::assertSame(0, $this->categoryCount());
+    }
 
-        $this->markTestIncomplete('This test was generated');
+    public function testCategoryWithMoviesCannotBeRemoved(): void
+    {
+        $category = $this->createCategory('Action');
+        $this->createMovie('Heat', $category);
+
+        $this->client->request('GET', sprintf('%s%s', $this->path, $category->getId()));
+        $this->client->submitForm('Delete');
+
+        self::assertResponseRedirects('/category');
+        self::assertSame(1, $this->categoryCount());
     }
 }
